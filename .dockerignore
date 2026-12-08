@@ -1,0 +1,7 @@
+# ローカルの DB ファイルや .env がイメージに入らないよう、必要なものだけを入れます。
+*
+!*.py
+!requirements*.txt
+!pytest.ini
+!ruff.toml
+!tests/*.py

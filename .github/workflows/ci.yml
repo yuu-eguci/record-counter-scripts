@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+# CI はリポジトリを読むだけなので、トークンの権限も読み取りだけにします。
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      # ローカルの DB ファイルや .env がイメージに入らないことを確認します。
+      - run: mkdir -p data && touch data/canary.sqlite3 canary.db canary.sqlite3-wal .env
+      - run: docker build -t record-counter-scripts .
+      - run: docker run --rm record-counter-scripts sh -c '! find /app -name "canary*" -o -name .env | grep .'
+      - run: docker run --rm record-counter-scripts ruff check .
+      - run: docker run --rm record-counter-scripts ruff format --check .
+      - run: docker run --rm record-counter-scripts pytest
+      - run: docker run --rm record-counter-scripts
+
+  # 本物の MySQL / MariaDB に対して CLI を実行します。
+  mysql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        include:
+          - image: mysql:8.4
+          # TLS なしのサーバでは、MySQL 8 の認証が別の経路 (RSA) を通るので、そちらも試します。
+          - image: mysql:8.4
+            args: --tls-version=
+          - image: mariadb:11
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t record-counter-scripts .
+      - run: docker network create ci
+      - run: docker run -d --name db --network ci -e MYSQL_ROOT_PASSWORD=ci-root-password ${{ matrix.image }} ${{ matrix.args }}
+      # DB が接続を受け付けるまで待ちます。
+      - run: |
+          for i in $(seq 60); do
+            docker run --rm --network ci record-counter-scripts python -c "import pymysql; pymysql.connect(host='db', user='root', password='ci-root-password')" && exit 0
+            sleep 3
+          done
+          exit 1
+      - run: docker run --rm --network ci -e MYSQL_TEST_HOST=db -e MYSQL_TEST_ROOT_PASSWORD=ci-root-password record-counter-scripts pytest -v tests/test_mysql_integration.py
